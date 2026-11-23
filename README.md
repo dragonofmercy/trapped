@@ -65,12 +65,11 @@ npm run tauri build -- --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}
 
 For development: `npm install`, then `npm run tauri dev`.
 
-## Releasing
+## AI disclaimer
 
-1. List the changes under `## [Unreleased]` in `CHANGELOG.md`.
-2. From `main` with a clean tree, run `.\release.ps1 1.0.0`.
-
-It sets the version in `src-tauri\Cargo.toml` (the only place it lives), dates the changelog section, builds, commits, tags `v1.0.0`, pushes, and publishes the GitHub release with both installers and `latest.json`, the file the in-app updater reads.
+This application is developed with the help of [Claude Code](https://claude.com/claude-code),
+an AI coding assistant. I decide what gets built and review the changes, and every
+feature is tested by hand by me before it is released.
 
 ## Support
 
