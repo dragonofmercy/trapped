@@ -12,6 +12,6 @@
     "noFallthroughCasesInSwitch": true,
     "moduleDetection": "force"
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte"],
+  "include": ["src-ui/**/*.ts", "src-ui/**/*.svelte"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }
