@@ -63,6 +63,9 @@ pub struct StoredMail {
     pub was_unread: bool,
 }
 
+/// Past this size new mails are refused; nothing is deleted automatically
+pub const MAX_DB_SIZE: usize = 5 << 30;
+
 pub struct Db {
     conn: Connection,
 }
@@ -152,6 +155,13 @@ impl Db {
         }
         self.conn.execute("INSERT INTO inboxes (name) VALUES (?1)", [name])?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Whether `size` more bytes fit under `limit`. Free pages do not count: SQLite reuses them after a delete, without shrinking the file.
+    pub fn has_room(&self, size: usize, limit: usize) -> rusqlite::Result<bool> {
+        let pragma = |name: &str| self.conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
+        let used = (pragma("page_count")? - pragma("freelist_count")?) * pragma("page_size")?;
+        Ok(used as usize + size <= limit)
     }
 
     pub fn insert_mail(&self, inbox_id: i64, summary: &Summary, raw: &[u8], received_at: i64) -> rusqlite::Result<i64> {
@@ -279,6 +289,19 @@ mod tests {
             has_attachments: false,
             search_text: search.into(),
         }
+    }
+
+    #[test]
+    fn has_room_counts_mails_and_frees_deleted_ones() {
+        const LIMIT: usize = 1 << 20;
+        let db = Db::open_in_memory().unwrap();
+        assert!(db.has_room(1000, LIMIT).unwrap());
+        assert!(!db.has_room(LIMIT, LIMIT).unwrap());
+        let inbox = db.inbox_id("").unwrap();
+        let id = db.insert_mail(inbox, &sum("big", ""), &vec![0; LIMIT], 1).unwrap();
+        assert!(!db.has_room(1000, LIMIT).unwrap());
+        db.delete_mails(&[id]).unwrap();
+        assert!(db.has_room(1000, LIMIT).unwrap());
     }
 
     #[test]

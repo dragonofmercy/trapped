@@ -39,7 +39,7 @@ MAIL_ENCRYPTION=null
 
 ## Where things are stored
 
-- Mails and settings: `%APPDATA%\com.trapped.desktop\trapped.db`
+- Mails and settings: `%APPDATA%\com.trapped.desktop\trapped.db`. Past 5 GB, new mails are refused until you delete some.
 - Opened attachments: `%LOCALAPPDATA%\com.trapped.desktop\attachments\` (emptied at each start)
 
 ## Requirements

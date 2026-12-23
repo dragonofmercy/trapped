@@ -1,9 +1,22 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::{Semaphore, mpsc::UnboundedSender, oneshot};
+use tokio::time::{Duration, timeout};
 
 pub const MAX_SIZE: usize = 52_428_800;
+const MAX_LINE: usize = 16_384;
+const MAX_RCPT: usize = 1000;
+const MAX_SESSIONS: usize = 20;
+/// Time allowed to receive one line or send one reply
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+pub const STORED: &str = "250 2.0.0 OK\r\n";
+pub const STORAGE_FULL: &str = "452 4.3.1 Trapped storage is full, delete some mails\r\n";
+pub const NOT_STORED: &str = "451 4.3.0 Mail could not be stored\r\n";
+
+/// Global, because sessions outlive their listener when the port changes
+static SESSIONS: Semaphore = Semaphore::const_new(MAX_SESSIONS);
 
 pub struct Received {
     pub inbox: String,
@@ -11,24 +24,35 @@ pub struct Received {
     pub mail_from: String,
     pub rcpt_to: Vec<String>,
     pub raw: Vec<u8>,
+    /// Takes the SMTP reply once the mail is stored or refused. The session waits for it, so mails cannot pile up in memory.
+    pub reply: oneshot::Sender<&'static str>,
 }
 
 pub async fn serve(listener: TcpListener, tx: UnboundedSender<Received>) {
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => {
-                tokio::spawn(handle(stream, tx.clone()));
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+            Ok((mut stream, _)) => match SESSIONS.try_acquire() {
+                Ok(permit) => {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        handle(stream, tx).await;
+                        drop(permit);
+                    });
+                }
+                Err(_) => {
+                    let _ = timeout(Duration::from_secs(1), stream.write_all(b"421 4.3.2 Too many connections\r\n")).await;
+                }
+            },
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
         }
     }
 }
 
-/// Returns `None` (which ends the session) on EOF or on a line longer than `MAX_SIZE`, so a client cannot fill the memory.
-async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Option<Vec<u8>> {
+/// Returns `None` (which ends the session) on EOF, on timeout or on a line longer than `max`.
+async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R, max: usize) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
-    let n = r.take(MAX_SIZE as u64 + 1).read_until(b'\n', &mut buf).await.ok()?;
-    if n == 0 || n > MAX_SIZE {
+    let n = timeout(TIMEOUT, r.take(max as u64 + 1).read_until(b'\n', &mut buf)).await.ok()?.ok()?;
+    if n == 0 || n > max {
         return None;
     }
     while matches!(buf.last(), Some(b'\n' | b'\r')) {
@@ -63,7 +87,7 @@ pub async fn handle<S: AsyncRead + AsyncWrite + Unpin>(stream: S, tx: UnboundedS
 async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, wr: &mut W, tx: &UnboundedSender<Received>) -> Option<()> {
     macro_rules! say {
         ($s:expr) => {
-            wr.write_all($s.as_bytes()).await.ok()?
+            timeout(TIMEOUT, wr.write_all($s.as_bytes())).await.ok()?.ok()?
         };
     }
     let mut inbox = String::new();
@@ -71,7 +95,7 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
     let mut rcpt_to: Vec<String> = Vec::new();
     say!("220 Trapped ESMTP\r\n");
     loop {
-        let line = String::from_utf8_lossy(&read_line(rd).await?).into_owned();
+        let line = String::from_utf8_lossy(&read_line(rd, MAX_LINE).await?).into_owned();
         let (verb, arg) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
         match verb.to_ascii_uppercase().as_str() {
             "EHLO" => say!("250-Trapped\r\n250-SIZE 52428800\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"),
@@ -82,7 +106,7 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                     "PLAIN" => {
                         let resp = if initial.is_empty() {
                             say!("334 \r\n");
-                            read_line(rd).await?
+                            read_line(rd, MAX_LINE).await?
                         } else {
                             initial.trim().as_bytes().to_vec()
                         };
@@ -92,14 +116,14 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                     "LOGIN" => {
                         let resp = if initial.is_empty() {
                             say!("334 VXNlcm5hbWU6\r\n");
-                            read_line(rd).await?
+                            read_line(rd, MAX_LINE).await?
                         } else {
                             initial.trim().as_bytes().to_vec()
                         };
                         let user = b64(&resp).map(|d| String::from_utf8_lossy(&d).into_owned());
                         if user.is_some() {
                             say!("334 UGFzc3dvcmQ6\r\n");
-                            read_line(rd).await?; // password ignored, may be empty
+                            read_line(rd, MAX_LINE).await?; // password ignored, may be empty
                         }
                         user
                     }
@@ -127,8 +151,12 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                 }
             }
             "RCPT" => {
-                rcpt_to.push(address(arg));
-                say!("250 2.1.5 OK\r\n");
+                if rcpt_to.len() >= MAX_RCPT {
+                    say!("452 4.5.3 Too many recipients\r\n");
+                } else {
+                    rcpt_to.push(address(arg));
+                    say!("250 2.1.5 OK\r\n");
+                }
             }
             "DATA" => {
                 if rcpt_to.is_empty() {
@@ -139,7 +167,8 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                 let mut raw = Vec::new();
                 let mut over = false;
                 loop {
-                    let l = read_line(rd).await?;
+                    // The line and what is already received share the size limit, so a session never holds much more than one full mail
+                    let l = read_line(rd, MAX_SIZE.saturating_sub(raw.len()).max(MAX_LINE)).await?;
                     if l == b"." {
                         break;
                     }
@@ -155,13 +184,15 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                     mail_from.clear();
                     rcpt_to.clear();
                 } else {
+                    let (reply, stored) = oneshot::channel();
                     let _ = tx.send(Received {
                         inbox: inbox.clone(),
                         mail_from: std::mem::take(&mut mail_from),
                         rcpt_to: std::mem::take(&mut rcpt_to),
                         raw,
+                        reply,
                     });
-                    say!("250 2.0.0 OK\r\n");
+                    say!(stored.await.unwrap_or(NOT_STORED));
                 }
             }
             "RSET" => {
@@ -194,8 +225,20 @@ mod tests {
     impl Client {
         async fn new() -> Client {
             let (a, b) = duplex(1 << 20);
-            let (tx, rx) = unbounded_channel();
+            let (tx, mut received) = unbounded_channel::<Received>();
+            let (stored_tx, rx) = unbounded_channel();
             tokio::spawn(handle(b, tx));
+            // Stands in for the storage task: a mail to full@x is refused, the others are accepted
+            tokio::spawn(async move {
+                while let Some(mut m) = received.recv().await {
+                    let reply = std::mem::replace(&mut m.reply, oneshot::channel().0);
+                    let full = m.rcpt_to == ["full@x"];
+                    if !full {
+                        let _ = stored_tx.send(m);
+                    }
+                    let _ = reply.send(if full { STORAGE_FULL } else { STORED });
+                }
+            });
             let (r, w) = split(a);
             let mut c = Client { r: BufReader::new(r), w, rx };
             assert!(c.reply().await.starts_with("220 Trapped"));
@@ -312,11 +355,88 @@ mod tests {
 
     #[tokio::test]
     async fn endless_line_closes_the_session() {
+        for (in_data, size) in [(false, MAX_LINE + 1), (true, MAX_SIZE + 1)] {
+            let mut c = Client::new().await;
+            if in_data {
+                c.cmd("MAIL FROM:<s@x>").await;
+                c.cmd("RCPT TO:<a@x>").await;
+                assert!(c.cmd("DATA").await.starts_with("354"));
+            }
+            // No newline: the write fails once the server hangs up, which is the point
+            let _ = c.w.write_all(&vec![b'x'; size]).await;
+            let reply = timeout(Duration::from_secs(5), c.reply()).await;
+            assert_eq!(reply.expect("session still open"), "");
+        }
+    }
+
+    #[tokio::test]
+    async fn long_data_line_accepted() {
         let mut c = Client::new().await;
-        // No newline: the write fails once the server hangs up, which is the point
-        let _ = c.w.write_all(&vec![b'x'; MAX_SIZE + 1]).await;
-        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), c.reply()).await;
-        assert_eq!(reply.expect("session still open"), "");
+        let line = "x".repeat(MAX_LINE * 4);
+        assert!(c.send_mail("a@x", &[&line]).await.starts_with("250"));
+        assert_eq!(c.rx.try_recv().unwrap().raw.len(), line.len() + 2);
+    }
+
+    #[tokio::test]
+    async fn oversize_data_gets_552_and_session_goes_on() {
+        let mut c = Client::new().await;
+        let line = "x".repeat(998);
+        let lines = vec![line.as_str(); MAX_SIZE / 1000 + 10];
+        assert!(c.send_mail("a@x", &lines).await.starts_with("552"));
+        assert!(c.rx.try_recv().is_err());
+        assert!(c.send_mail("a@x", &["hi"]).await.starts_with("250"));
+    }
+
+    #[tokio::test]
+    async fn too_many_recipients() {
+        let mut c = Client::new().await;
+        c.cmd("MAIL FROM:<s@x>").await;
+        for _ in 0..MAX_RCPT {
+            assert!(c.cmd("RCPT TO:<a@x>").await.starts_with("250"));
+        }
+        assert!(c.cmd("RCPT TO:<a@x>").await.starts_with("452"));
+        c.cmd("DATA").await;
+        assert!(c.cmd(".").await.starts_with("250"));
+        assert_eq!(c.rx.try_recv().unwrap().rcpt_to.len(), MAX_RCPT);
+    }
+
+    #[tokio::test]
+    async fn refused_by_the_storage() {
+        let mut c = Client::new().await;
+        assert!(c.send_mail("full@x", &["hi"]).await.starts_with("452"));
+        assert!(c.send_mail("a@x", &["hi"]).await.starts_with("250"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_session_closes() {
+        let mut c = Client::new().await;
+        let start = tokio::time::Instant::now();
+        assert_eq!(c.reply().await, "");
+        assert!(start.elapsed() >= TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn too_many_sessions() {
+        async fn connect(addr: std::net::SocketAddr) -> (BufReader<tokio::net::TcpStream>, String) {
+            let mut c = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+            let mut greeting = String::new();
+            c.read_line(&mut greeting).await.unwrap();
+            (c, greeting)
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve(listener, unbounded_channel().0));
+        let mut open = Vec::new();
+        for _ in 0..MAX_SESSIONS {
+            let (c, greeting) = connect(addr).await;
+            assert!(greeting.starts_with("220"));
+            open.push(c);
+        }
+        assert!(connect(addr).await.1.starts_with("421"));
+        // Closing one frees its slot
+        open.pop();
+        let freed = async { while !connect(addr).await.1.starts_with("220") {} };
+        timeout(Duration::from_secs(5), freed).await.expect("slot not freed");
     }
 
     #[tokio::test]

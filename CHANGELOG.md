@@ -4,7 +4,9 @@ All notable changes to Trapped are listed here. The format follows [Keep a Chang
 
 ## [Unreleased]
 
-- Security: a client sending an endless line can no longer fill the memory
+- Security: a client can no longer fill the memory with endless lines, connections, recipients or mails
+- New mails are refused once the stored mails reach 5 GB, until you delete some; nothing is deleted automatically
+- The sending app now gets an error when a mail could not be stored
 - Asks for confirmation before accepting mail from other machines (`0.0.0.0`)
 - Updated dependencies, including security fixes
 

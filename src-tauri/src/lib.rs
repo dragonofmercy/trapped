@@ -25,16 +25,29 @@ fn show_main(app: &AppHandle) {
     }
 }
 
-fn store(app: &AppHandle, r: smtp::Received) {
+/// Stores the mail and returns the SMTP reply for its sender
+fn store(app: &AppHandle, r: &smtp::Received) -> &'static str {
     let summary = parse::summarize(&r.raw, &r.rcpt_to);
     let db = app.state::<DbState>();
     let db = commands::lock(&db);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    match db.has_room(r.raw.len(), db::MAX_DB_SIZE) {
+        Ok(true) => {}
+        Ok(false) => return smtp::STORAGE_FULL,
+        Err(err) => {
+            eprintln!("Failed to read the database size: {err}");
+            return smtp::NOT_STORED;
+        }
+    }
     match db.inbox_id(&r.inbox).and_then(|id| db.insert_mail(id, &summary, &r.raw, now).map(|_| id)) {
         Ok(inbox_id) => {
             let _ = app.emit("mail-received", MailReceived { inbox_id });
+            smtp::STORED
         }
-        Err(err) => eprintln!("Failed to store received mail: {err}"),
+        Err(err) => {
+            eprintln!("Failed to store received mail: {err}");
+            smtp::NOT_STORED
+        }
     }
 }
 
@@ -65,7 +78,8 @@ pub fn run() {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(r) = rx.recv().await {
-                    store(&handle, r);
+                    let reply = store(&handle, &r);
+                    let _ = r.reply.send(reply);
                 }
             });
 
