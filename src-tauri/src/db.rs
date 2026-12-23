@@ -108,7 +108,19 @@ impl Db {
             conn.execute("INSERT INTO inboxes (name) SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM inboxes)", [DEFAULT_INBOX])?;
             conn.pragma_update(None, "user_version", 1)?;
         }
-        Ok(Db { conn })
+        let db = Db { conn };
+        // SQLite never shrinks its file after a delete. Best effort: it needs free disk space, and the app must start without it.
+        // shortcut: delays the start while it rewrites the kept mails (2.5 GB at most), move it off the setup thread if that is felt
+        if db.pragma("freelist_count")? > db.pragma("page_count")? / 2
+            && let Err(err) = db.conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+        {
+            eprintln!("Failed to compact the database: {err}");
+        }
+        Ok(db)
+    }
+
+    fn pragma(&self, name: &str) -> rusqlite::Result<i64> {
+        self.conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get(0))
     }
 
     fn setting(&self, key: &str) -> rusqlite::Result<Option<String>> {
@@ -159,8 +171,7 @@ impl Db {
 
     /// Whether `size` more bytes fit under `limit`. Free pages do not count: SQLite reuses them after a delete, without shrinking the file.
     pub fn has_room(&self, size: usize, limit: usize) -> rusqlite::Result<bool> {
-        let pragma = |name: &str| self.conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0));
-        let used = (pragma("page_count")? - pragma("freelist_count")?) * pragma("page_size")?;
+        let used = (self.pragma("page_count")? - self.pragma("freelist_count")?) * self.pragma("page_size")?;
         Ok(used as usize + size <= limit)
     }
 
@@ -347,6 +358,26 @@ mod tests {
         db.delete_inbox(l[0].id).unwrap();
         drop(db);
         assert!(Db::open(&path).unwrap().list_inboxes().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reopening_gives_deleted_space_back() {
+        let dir = std::env::temp_dir().join(format!("trapped-vacuum-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.db");
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path).unwrap();
+        let inbox = db.inbox_id("").unwrap();
+        let big = db.insert_mail(inbox, &sum("big", ""), &vec![0; 1 << 20], 1).unwrap();
+        let kept = db.insert_mail(inbox, &sum("kept", ""), b"raw", 2).unwrap();
+        db.delete_mails(&[big]).unwrap();
+        drop(db);
+        assert!(std::fs::metadata(&path).unwrap().len() > 1 << 20);
+        let db = Db::open(&path).unwrap();
+        assert!(std::fs::metadata(&path).unwrap().len() < 1 << 18);
+        assert_eq!(db.get_mail(kept).unwrap().raw, b"raw");
+        drop(db);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
