@@ -40,3 +40,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# Keeps target/ small: backtraces still have file and line
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
