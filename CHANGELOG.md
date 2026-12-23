@@ -2,7 +2,7 @@
 
 All notable changes to Trapped are listed here. The format follows [Keep a Changelog](https://keepachangelog.com) and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-23
 
 - Security: a small mail repeating an embedded image thousands of times can no longer crash Trapped
 - Security: the name of an attachment can no longer point the Save window to another folder or a network share
