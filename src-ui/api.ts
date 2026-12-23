@@ -51,7 +51,8 @@ export interface SmtpStatus {
 export const listInboxes = () => invoke<Inbox[]>("list_inboxes");
 export const listMails = (inboxId: number, query: string) => invoke<MailRow[]>("list_mails", { inboxId, query });
 export const getMail = (id: number) => invoke<MailDetail>("get_mail", { id });
-export const getRaw = (id: number) => invoke<string>("get_raw", { id });
+/** Only the first MB unless full */
+export const getRaw = (id: number, full: boolean) => invoke<{ text: string; truncated: boolean }>("get_raw", { id, full });
 export const deleteMails = (ids: number[]) => invoke<void>("delete_mails", { ids });
 export const renameInbox = (inboxId: number, name: string) => invoke<void>("rename_inbox", { inboxId, name });
 export const createInbox = (name: string) => invoke<number>("create_inbox", { name });

@@ -60,6 +60,15 @@ pub struct MailDetail {
     pub was_unread: bool,
 }
 
+/// The Source tab shows this much at first: a mail can reach 50 MB, too much text to display by default
+const SOURCE_PREVIEW: usize = 1 << 20;
+
+#[derive(Serialize)]
+pub struct RawSource {
+    text: String,
+    truncated: bool,
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct SmtpStatus {
@@ -213,9 +222,16 @@ pub async fn get_mail(app: AppHandle, id: i64) -> Result<MailDetail, String> {
 }
 
 #[tauri::command]
-pub async fn get_raw(db: State<'_, DbState>, id: i64) -> Result<String, String> {
+pub async fn get_raw(db: State<'_, DbState>, id: i64, full: bool) -> Result<RawSource, String> {
     let raw = lock(&db).get_raw(id).map_err(e)?;
-    Ok(String::from_utf8_lossy(&raw).into_owned())
+    Ok(raw_source(&raw, if full { usize::MAX } else { SOURCE_PREVIEW }))
+}
+
+fn raw_source(raw: &[u8], max: usize) -> RawSource {
+    RawSource {
+        text: String::from_utf8_lossy(&raw[..raw.len().min(max)]).into_owned(),
+        truncated: raw.len() > max,
+    }
 }
 
 #[tauri::command]
@@ -359,6 +375,14 @@ mod tests {
         assert!(is_blocked_extension("disk.iso"));
         assert!(!is_blocked_extension("invoice.pdf"));
         assert!(!is_blocked_extension("noext"));
+    }
+
+    #[test]
+    fn raw_source_truncates_past_the_limit() {
+        let s = raw_source(b"abcd", 4);
+        assert_eq!((s.text.as_str(), s.truncated), ("abcd", false));
+        let s = raw_source(b"abcde", 4);
+        assert_eq!((s.text.as_str(), s.truncated), ("abcd", true));
     }
 
     fn free_port() -> u16 {

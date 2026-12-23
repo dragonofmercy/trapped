@@ -46,24 +46,26 @@
   }
 
   // Raw source is loaded lazily when the Source tab opens (cached per mail id)
-  let raw = $state<{ id: number; text: string } | null>(null);
+  let raw = $state<{ id: number; text: string; truncated: boolean } | null>(null);
   let rawError = $state("");
   let rawSeq = 0;
   $effect(() => {
     const id = mail?.id;
     if (tab !== "source" || id === undefined) return;
-    untrack(async () => {
-      if (raw?.id === id) return;
-      const n = ++rawSeq;
-      rawError = "";
-      try {
-        const text = await getRaw(id);
-        if (n === rawSeq) raw = { id, text };
-      } catch (e) {
-        if (n === rawSeq) rawError = String(e);
-      }
+    untrack(() => {
+      if (raw?.id !== id) loadRaw(id, false);
     });
   });
+  async function loadRaw(id: number, full: boolean) {
+    const n = ++rawSeq;
+    rawError = "";
+    try {
+      const source = await getRaw(id, full);
+      if (n === rawSeq) raw = { id, ...source };
+    } catch (e) {
+      if (n === rawSeq) rawError = String(e);
+    }
+  }
 
   // HTML, Text and Attachments only show when the mail has content for them
   const tabs = $derived<{ id: Tab; label: string }[]>([
@@ -186,6 +188,12 @@
         {#if rawError}
           <p class="selectable text-danger">{rawError}</p>
         {:else}
+          {#if raw?.id === m.id && raw.truncated}
+            <div class="flex items-center gap-3 pb-3 text-muted">
+              Large mail: only the first MB is shown.
+              <button type="button" class="btn" onclick={() => loadRaw(m.id, true)}>Show full source</button>
+            </div>
+          {/if}
           <pre class="selectable font-mono">{raw?.id === m.id ? raw.text : "Loading..."}</pre>
         {/if}
       {:else if tab === "headers"}
