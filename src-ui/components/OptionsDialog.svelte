@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { checkSmtpPort, getCheckUpdates, getSmtpConfig, setCheckUpdates, setSmtpConfig, type SmtpHost } from "../api";
   import { checkUpdate } from "../update.svelte";
+  import ConfirmDialog from "./ConfirmDialog.svelte";
   import Icon from "./Icon.svelte";
   import Modal from "./Modal.svelte";
   import ModalFooter from "./ModalFooter.svelte";
@@ -13,6 +14,8 @@
   let port = $state<number | null>(null);
   let saved = $state<number | null>(null);
   let host = $state<SmtpHost>("127.0.0.1");
+  let savedHost: SmtpHost = "127.0.0.1";
+  let confirmExpose = $state(false);
   const HOSTS: { value: SmtpHost; label: string }[] = [
     { value: "127.0.0.1", label: "127.0.0.1 (this machine)" },
     { value: "0.0.0.0", label: "0.0.0.0 (all interfaces)" },
@@ -26,7 +29,7 @@
     getSmtpConfig().then(
       (c) => {
         port = saved = c.port;
-        host = c.host;
+        host = savedHost = c.host;
       },
       (e) => (error = String(e)),
     );
@@ -74,8 +77,15 @@ MAIL_ENCRYPTION=null`);
     copiedTimer = setTimeout(() => (copied = false), 1500);
   }
 
-  async function submit(e: SubmitEvent) {
+  function submit(e: SubmitEvent) {
     e.preventDefault();
+    // Only when opening to the network, not on every save while it is already open
+    if (host === "0.0.0.0" && savedHost !== host) confirmExpose = true;
+    else save();
+  }
+
+  async function save() {
+    confirmExpose = false;
     if (invalid !== null || port === null) return;
     saving = true;
     error = "";
@@ -135,6 +145,17 @@ MAIL_ENCRYPTION=null`);
     </ModalFooter>
   </form>
 </Modal>
+
+{#if confirmExpose}
+  <ConfirmDialog
+    title="Listen on All Interfaces"
+    message="Any machine that can reach this one will be able to send mail to Trapped, without a password or encryption."
+    note="Only do this on a network you trust."
+    confirmLabel="Allow"
+    onconfirm={save}
+    oncancel={() => (confirmExpose = false)}
+  />
+{/if}
 
 <style>
   .option {

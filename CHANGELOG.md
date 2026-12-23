@@ -5,6 +5,7 @@ All notable changes to Trapped are listed here. The format follows [Keep a Chang
 ## [Unreleased]
 
 - Security: a client sending an endless line can no longer fill the memory
+- Asks for confirmation before accepting mail from other machines (`0.0.0.0`)
 - Updated dependencies, including security fixes
 
 ## [1.0.0] - 2026-11-04
