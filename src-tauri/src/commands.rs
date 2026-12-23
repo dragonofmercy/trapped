@@ -7,7 +7,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::UnboundedSender;
 
-const BLOCKED: [&str; 21] = ["exe", "bat", "cmd", "com", "ps1", "msi", "js", "vbs", "scr", "jar", "lnk", "reg", "hta", "msc", "cpl", "wsf", "psm1", "url", "chm", "appref-ms", "pif"];
+/// Types Windows (or a common runtime) executes, installs or mounts on open
+const BLOCKED: &str = "exe com scr pif cpl bat cmd ps1 psm1 ps1xml js jse vbs vbe wsf wsh wsc hta jar jnlp py pyw msi msp mst msix msixbundle appx appxbundle appinstaller application appref-ms lnk url scf reg inf msc chm hlp gadget diagcab xll settingcontent-ms library-ms search-ms iso img vhd vhdx";
 
 pub type DbState = Mutex<Db>;
 pub type SmtpState = tokio::sync::Mutex<Smtp>;
@@ -69,7 +70,7 @@ pub struct SmtpStatus {
 
 pub fn is_blocked_extension(name: &str) -> bool {
     // Windows drops trailing dots and spaces when creating files, so "x.exe." still ends up as x.exe
-    name.trim_end_matches(['.', ' ']).rsplit_once('.').is_some_and(|(_, ext)| BLOCKED.contains(&ext.to_ascii_lowercase().as_str()))
+    name.trim_end_matches(['.', ' ']).rsplit_once('.').is_some_and(|(_, ext)| BLOCKED.split(' ').any(|b| b.eq_ignore_ascii_case(ext)))
 }
 
 fn bind_error(host: SmtpHost, port: u16, err: std::io::Error) -> String {
@@ -80,14 +81,15 @@ fn bind_error(host: SmtpHost, port: u16, err: std::io::Error) -> String {
     }
 }
 
-/// Binds host:port. On 127.0.0.1, Windows lets the socket coexist with another program listening on all interfaces
-/// (Apache on 0.0.0.0:80), and the more specific bind would silently steal its local traffic. So the wildcard addresses
-/// are probed first, with a bind and no listen (no firewall prompt). On 0.0.0.0 the bind itself catches the IPv4 conflicts.
+/// Binds host:port. Windows lets 127.0.0.1:port and 0.0.0.0:port coexist in two programs, and the more specific one silently
+/// takes all the local traffic. So the other address is probed first, with a bind and no listen (no firewall prompt).
 async fn bind(host: SmtpHost, port: u16) -> std::io::Result<TcpListener> {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-    if host == SmtpHost::Local {
-        tokio::net::TcpSocket::new_v4()?.bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
-    }
+    let other = match host {
+        SmtpHost::Local => Ipv4Addr::UNSPECIFIED,
+        SmtpHost::All => Ipv4Addr::LOCALHOST,
+    };
+    tokio::net::TcpSocket::new_v4()?.bind(SocketAddr::from((other, port)))?;
     // A missing IPv6 stack is not a conflict, only an IPv6 listener on the port is
     if let Ok(v6) = tokio::net::TcpSocket::new_v6()
         && let Err(err) = v6.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))
@@ -325,14 +327,11 @@ pub async fn open_attachment(app: AppHandle, mail_id: i64, index: usize) -> Resu
     let a = attachment_data(&app, mail_id, index)?;
     let dir = app.path().app_cache_dir().map_err(e)?.join("attachments");
     std::fs::create_dir_all(&dir).map_err(e)?;
-    let safe: String = a.name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
-    let safe = safe.trim_end_matches(['.', ' ']);
-    let safe = if safe.is_empty() { "attachment" } else { safe };
-    // check the name that is actually written, not only the declared one
-    if is_blocked_extension(safe) || is_blocked_extension(&a.name) {
+    if is_blocked_extension(&a.name) {
         return Err("This file type can only be saved".into());
     }
-    let path = dir.join(format!("{mail_id}-{index}-{safe}"));
+    // parse.rs already removed the path separators from the name
+    let path = dir.join(format!("{mail_id}-{index}-{}", a.name.trim_end_matches(['.', ' '])));
     std::fs::write(&path, &a.data).map_err(e)?;
     tauri_plugin_opener::OpenerExt::opener(&app).open_path(path.to_string_lossy(), None::<&str>).map_err(e)
 }
@@ -356,7 +355,64 @@ mod tests {
         assert!(is_blocked_extension("x.exe. ."));
         assert!(is_blocked_extension("a.MSC"));
         assert!(is_blocked_extension("b.appref-ms"));
+        assert!(is_blocked_extension("invoice.jse"));
+        assert!(is_blocked_extension("disk.iso"));
         assert!(!is_blocked_extension("invoice.pdf"));
         assert!(!is_blocked_extension("noext"));
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    async fn answers(port: u16) -> bool {
+        use tokio::io::AsyncReadExt;
+        let mut greeting = [0; 3];
+        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(mut c) => c.read_exact(&mut greeting).await.is_ok() && &greeting == b"220",
+            Err(_) => false,
+        }
+    }
+
+    // The tests never listen on 0.0.0.0 successfully: Windows would show a firewall prompt
+
+    #[test]
+    fn port_change_keeps_the_old_listener_on_failure() {
+        tauri::async_runtime::block_on(async {
+            let tx = tokio::sync::mpsc::unbounded_channel().0;
+            let (old, new) = (free_port(), free_port());
+            let mut smtp = Smtp::start(tx.clone(), SmtpHost::Local, old).await;
+            assert!(smtp.status.listening && answers(old).await);
+
+            let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let busy = taken.local_addr().unwrap().port();
+            for host in [SmtpHost::Local, SmtpHost::All] {
+                assert!(smtp.listen(tx.clone(), host, busy).await.unwrap_err().contains("already in use"));
+                assert!(smtp.status.listening && smtp.port == old && answers(old).await);
+            }
+
+            smtp.listen(tx, SmtpHost::Local, new).await.unwrap();
+            assert!(smtp.port == new && answers(new).await && !answers(old).await);
+            smtp.task.unwrap().abort();
+        });
+    }
+
+    #[test]
+    fn same_port_failure_is_reported_then_retried() {
+        tauri::async_runtime::block_on(async {
+            let tx = tokio::sync::mpsc::unbounded_channel().0;
+            let port = free_port();
+            let mut smtp = Smtp::start(tx.clone(), SmtpHost::Local, port).await;
+            // Another program takes the IPv6 side: neither the new address nor the previous one can be bound
+            let other = tokio::net::TcpSocket::new_v6().unwrap();
+            other.bind((std::net::Ipv6Addr::UNSPECIFIED, port).into()).unwrap();
+            assert!(smtp.listen(tx.clone(), SmtpHost::All, port).await.is_err());
+            assert!(!smtp.status.listening && smtp.host == SmtpHost::Local && smtp.status.error.is_some());
+
+            drop(other);
+            smtp.listen_or_report(tx, SmtpHost::Local, port).await;
+            assert!(smtp.status.listening && answers(port).await);
+            smtp.task.unwrap().abort();
+        });
     }
 }

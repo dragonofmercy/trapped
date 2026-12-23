@@ -1,5 +1,9 @@
 use base64::Engine;
 use mail_parser::{AddressList, Message, MessageParser, MessagePart, PartKind};
+use std::collections::HashMap;
+
+/// HTML size past which cid images are no longer inlined: a small mail can reference one image thousands of times
+const MAX_INLINED_HTML: usize = 100 << 20;
 
 pub struct Summary {
     pub subject: String,
@@ -62,8 +66,9 @@ fn is_listed(part: &MessagePart) -> bool {
     part.attachment_name().is_some() && part.content_id().is_none()
 }
 
+/// The sender picks this name and it ends up in file paths: without separators it cannot point to a folder or a network share
 fn name(part: &MessagePart) -> String {
-    part.attachment_name().unwrap_or("attachment").to_string()
+    part.attachment_name().unwrap_or("attachment").replace(|c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'), "_")
 }
 
 fn mime(part: &MessagePart) -> String {
@@ -121,7 +126,7 @@ pub fn detail(raw: &[u8]) -> Detail {
     };
     // Inline cid parts can sit in the body lists (multipart/related), so they are looked up across all parts.
     let cids: Vec<Attachment> = msg.parts().filter(|p| p.content_id().is_some() && matches!(p.kind(), PartKind::Binary | PartKind::InlineBinary)).map(|p| to_attachment(&p)).collect();
-    let html = html_body(&msg).map(|h| inline_cids(&h, &cids));
+    let html = html_body(&msg).map(|h| inline_cids(&h, &cids, MAX_INLINED_HTML));
     Detail {
         date: msg.date().map(|d| d.to_rfc3339()),
         html,
@@ -170,33 +175,23 @@ pub fn strip_html(html: &str) -> String {
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Replaces `needle` only when followed by a delimiter, so "cid:logo1" never matches inside "cid:logo10".
-fn replace_cid(html: &str, needle: &str, uri: &str) -> String {
+/// Replaces each `cid:<id>` of a known attachment by its data URI, as long as the result stays under `max` bytes
+fn inline_cids(html: &str, attachments: &[Attachment], max: usize) -> String {
+    // Reversed so the first attachment wins when an id is used twice
+    let by_id: HashMap<&str, &Attachment> = attachments.iter().rev().filter_map(|a| Some((a.content_id.as_deref()?, a))).collect();
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(p) = rest.find(needle) {
-        let after = &rest[p + needle.len()..];
+    while let Some(p) = rest.find("cid:") {
+        let after = &rest[p + 4..];
+        let end = after.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '>')).unwrap_or(after.len());
         out.push_str(&rest[..p]);
-        if after.chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '>')) {
-            out.push_str(uri);
-        } else {
-            out.push_str(needle);
+        match by_id.get(&after[..end]) {
+            Some(a) if out.len() + a.data.len() / 3 * 4 <= max => out.push_str(&format!("data:{};base64,{}", a.mime, base64::engine::general_purpose::STANDARD.encode(&a.data))),
+            _ => out.push_str(&rest[p..p + 4 + end]),
         }
-        rest = after;
+        rest = &after[end..];
     }
     out.push_str(rest);
-    out
-}
-
-pub fn inline_cids(html: &str, attachments: &[Attachment]) -> String {
-    let mut out = html.to_string();
-    for a in attachments {
-        if let Some(id) = a.content_id.as_deref() {
-            let id = id.trim_matches(|c| c == '<' || c == '>');
-            let uri = format!("data:{};base64,{}", a.mime, base64::engine::general_purpose::STANDARD.encode(&a.data));
-            out = replace_cid(&out, &format!("cid:{id}"), &uri);
-        }
-    }
     out
 }
 
@@ -313,6 +308,28 @@ BBBB
         assert!(!h.contains("cid:"), "{h}");
         assert!(h.contains("\"data:image/png;base64,AAAA\""), "{h}");
         assert!(h.contains("'data:image/gif;base64,BBBB'"), "{h}");
+    }
+
+    #[test]
+    fn cid_inlining_is_capped() {
+        let image = Attachment {
+            name: "a.png".into(),
+            mime: "image/png".into(),
+            content_id: Some("a".into()),
+            data: vec![0; 3000],
+        };
+        let out = inline_cids(&"<img src=\"cid:a\">".repeat(1000), &[image], 20_000);
+        assert!(out.contains("data:image/png;base64,"));
+        assert!(out.contains("\"cid:a\""));
+        assert!(out.len() < 20_000 + 1000 * 17, "{}", out.len());
+    }
+
+    #[test]
+    fn attachment_name_cannot_be_a_path() {
+        let raw = String::from_utf8_lossy(WITH_PDF).replace("filename=\"invoice.pdf\"", r#"filename="\\\\evil.test\\share\\C:a/b.pdf""#);
+        let name = detail(raw.as_bytes()).attachments.remove(0).name;
+        assert_eq!(name, "__evil.test_share_C_a_b.pdf");
+        assert_eq!(attachment(raw.as_bytes(), 0).unwrap().name, name);
     }
 
     #[test]
