@@ -7,6 +7,9 @@
   let { inboxId, selectedId, refreshKey, onselect, onchanged }: { inboxId: number; selectedId: number | null; refreshKey: number; onselect: (id: number) => void; onchanged: (deletedIds: number[]) => void } = $props();
 
   let rows = $state<MailRow[]>([]);
+  // Rows on screen; selection, delete and search still cover every mail of the inbox
+  const PAGE = 500;
+  let shown = $state(PAGE);
   let checked = $state<number[]>([]);
   let query = $state("");
   let error = $state("");
@@ -43,6 +46,7 @@
     untrack(() => {
       if (id !== lastInbox) {
         lastInbox = id;
+        shown = PAGE;
         checked = [];
         deleteError = "";
       }
@@ -134,7 +138,7 @@
         <div class="flex flex-col items-center gap-2 p-8 text-muted [&_svg]:size-10"><Icon name="inbox" /><p>No mail yet.</p></div>
       {/if}
     {/if}
-    {#each rows as m (m.id)}
+    {#each rows.slice(0, shown) as m (m.id)}
       <div
         role="button"
         tabindex="0"
@@ -157,6 +161,9 @@
         <span class="shrink-0 font-mono text-muted">{fmtTime(m.receivedAt)}</span>
       </div>
     {/each}
+    {#if rows.length > shown}
+      <button type="button" class="btn mx-auto my-2 flex" onclick={() => (shown += PAGE)}>Show more ({rows.length - shown})</button>
+    {/if}
   </div>
 </div>
 
