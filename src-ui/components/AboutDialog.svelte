@@ -28,7 +28,7 @@
   <a {href} onclick={open} class="inline-flex items-center gap-1.5 rounded-sm font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan">{label}<Icon name="external" /></a>
 {/snippet}
 
-<Modal title="About" {onclose}>
+<Modal title="About" header={false} {onclose}>
   <div class="space-y-4">
     <div class="flex items-center gap-4">
       <img src={logo} alt="" class="size-14" />
@@ -44,7 +44,9 @@
     </div>
     {#if error}<p class="error selectable">{error}</p>{/if}
     <ModalFooter>
-      <button type="button" class="btn ghost" onclick={onclose}>Close</button>
+      <!-- Else the first link takes the focus -->
+      <!-- svelte-ignore a11y_autofocus -->
+      <button type="button" class="btn ghost" onclick={onclose} autofocus>Close</button>
     </ModalFooter>
   </div>
 </Modal>

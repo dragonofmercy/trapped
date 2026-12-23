@@ -2,18 +2,20 @@
   import { onMount, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
 
-  // Shared modal frame: header (title + close cross) above a padded body; width as a Tailwind class
-  let { title, class: width = "w-90", onclose, children }: { title: string; class?: string; onclose: () => void; children: Snippet } = $props();
+  // Shared modal frame: header (title + close cross) above a padded body; width as a Tailwind class. Without the header, the title is only read by screen readers
+  let { title, class: width = "w-90", header = true, onclose, children }: { title: string; class?: string; header?: boolean; onclose: () => void; children: Snippet } = $props();
 
   let dialog: HTMLDialogElement;
   onMount(() => dialog.showModal());
 </script>
 
-<dialog bind:this={dialog} class={width} oncancel={(e) => (e.preventDefault(), onclose())}>
-  <header>
-    <h2 class="label">{title}</h2>
-    <button type="button" class="btn bare icon" title="Close" aria-label="Close" onclick={onclose}><Icon name="close" /></button>
-  </header>
+<dialog bind:this={dialog} class={width} aria-label={title} oncancel={(e) => (e.preventDefault(), onclose())}>
+  {#if header}
+    <header>
+      <h2 class="label">{title}</h2>
+      <button type="button" class="btn bare icon" title="Close" aria-label="Close" onclick={onclose}><Icon name="close" /></button>
+    </header>
+  {/if}
   <div class="body">{@render children()}</div>
 </dialog>
 
