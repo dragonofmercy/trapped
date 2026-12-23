@@ -14,7 +14,7 @@
   let port = $state<number | null>(null);
   let saved = $state<number | null>(null);
   let host = $state<SmtpHost>("127.0.0.1");
-  let savedHost: SmtpHost = "127.0.0.1";
+  let savedHost = $state<SmtpHost>("127.0.0.1");
   let confirmExpose = $state(false);
   const HOSTS: { value: SmtpHost; label: string }[] = [
     { value: "127.0.0.1", label: "127.0.0.1 (this machine)" },
@@ -59,7 +59,9 @@
     error: { color: "bg-danger", tip: "Port cannot be used" },
   };
   const dot = $derived(availability ? { ...DOTS[availability.state], tip: availability.message ?? DOTS[availability.state].tip } : { color: "bg-dim", tip: "Checking port" });
-  const busy = $derived(availability?.state === "busy" || availability?.state === "error");
+  // A busy port only blocks saving when it is a new choice: the other options stay editable while Trapped cannot listen
+  const changed = $derived(port !== saved || host !== savedHost);
+  const busy = $derived(changed && (availability?.state === "busy" || availability?.state === "error"));
 
   // Laravel .env snippet: follows the port being typed while it is valid, else the saved one
   const env = $derived(`MAIL_MAILER=smtp
@@ -90,7 +92,7 @@ MAIL_ENCRYPTION=null`);
     saving = true;
     error = "";
     try {
-      await setSmtpConfig(host, port);
+      if (changed) await setSmtpConfig(host, port);
       if (checkUpdates !== savedCheckUpdates) {
         await setCheckUpdates(checkUpdates);
         if (checkUpdates) checkUpdate();
