@@ -52,16 +52,11 @@ MAIL_ENCRYPTION=null
 Requires [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
 
 ```
-.\build.ps1
-```
-
-It installs the npm dependencies if needed, then runs `npm run tauri build`. The MSI and NSIS installers are written to `src-tauri\target\release\bundle\`.
-
-`build.ps1` signs the update files with the maintainer's key (`..\keys\updater.key`, not in the repo). Without it, build unsigned:
-
-```
+npm install
 npm run tauri build -- --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'
 ```
+
+The MSI and NSIS installers are written to `src-tauri\target\release\bundle\`. The `--config` option skips signing the update files, which needs the maintainer's private key.
 
 For development: `npm install`, then `npm run tauri dev`.
 
