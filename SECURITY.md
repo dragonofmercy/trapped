@@ -1,0 +1,21 @@
+# Security policy
+
+## Supported versions
+
+Only the [latest release](https://github.com/dragonofmercy/trapped/releases/latest) gets security fixes. Trapped offers the update itself when a new version is out.
+
+## Reporting a vulnerability
+
+Please do not open a public issue. Use [private vulnerability reporting](https://github.com/dragonofmercy/trapped/security/advisories/new) on GitHub instead, so the problem stays private until a fix is released.
+
+Include the Trapped version, your Windows version, the steps to reproduce and what an attacker could do with it. If a specific mail triggers the problem, attach its raw source with any personal data removed.
+
+## Known limits
+
+Trapped is a development tool and should not be exposed to the internet. These behaviors are intended and are not vulnerabilities:
+
+- The SMTP server has no TLS and accepts any username and password.
+- When it listens on `0.0.0.0`, any machine that can reach the port can send mail to it. The default is `127.0.0.1`, this machine only.
+- Caught mails are stored unencrypted in `%APPDATA%\com.trapped.desktop\trapped.db`.
+
+A mail that runs scripts in the app, reads or writes files it should not, or crashes Trapped is a vulnerability, so please report it.
