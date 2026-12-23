@@ -84,10 +84,21 @@
     return b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
   }
 
+  // The iframe's load event waits for every remote image, and a link clicked before it would open inside the preview.
+  // So each new document is hooked as soon as it exists (no event tells when).
+  function hookFrame(frame: HTMLIFrameElement) {
+    let hooked: Document | null = null;
+    const timer = setInterval(() => {
+      const doc = frame.contentDocument;
+      if (!doc || doc === hooked) return;
+      hooked = doc;
+      hookLinks(doc);
+    }, 50);
+    return () => clearInterval(timer);
+  }
+
   // The sandboxed iframe cannot run mail scripts; the parent handles links and blocks navigation
-  function onFrameLoad(ev: Event) {
-    const doc = (ev.target as HTMLIFrameElement).contentDocument;
-    if (!doc) return;
+  function hookLinks(doc: Document) {
     doc.addEventListener("click", (e) => {
       const a = (e.target as Element | null)?.closest?.("a[href], area[href]");
       if (!a) return;
@@ -168,7 +179,7 @@
 
     <div class="min-h-0 flex-1 overflow-auto">
       {#if tab === "html"}
-        <iframe sandbox="allow-same-origin" srcdoc={m.html} title="Mail HTML" class="mx-auto block h-full rounded-md border-0 bg-white" style:width={mobile ? "calc(var(--spacing) * 97.5)" : "100%"} onload={onFrameLoad}></iframe>
+        <iframe sandbox="allow-same-origin" srcdoc={m.html} title="Mail HTML" class="mx-auto block h-full rounded-md border-0 bg-white" style:width={mobile ? "calc(var(--spacing) * 97.5)" : "100%"} {@attach hookFrame}></iframe>
       {:else if tab === "text"}
         <pre class="selectable font-mono break-words whitespace-pre-wrap">{m.text}</pre>
       {:else if tab === "source"}
