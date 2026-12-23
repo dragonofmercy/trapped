@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listInboxes, onMailReceived, subscribe, type Inbox } from "./api";
+  import AboutDialog from "./components/AboutDialog.svelte";
   import MailList from "./components/MailList.svelte";
   import MailView from "./components/MailView.svelte";
   import InboxesDialog from "./components/InboxesDialog.svelte";
@@ -15,6 +16,7 @@
   let listKey = $state(0);
   let showInboxes = $state(false);
   let showOptions = $state(false);
+  let showAbout = $state(false);
 
   function select(id: number) {
     currentInboxId = id;
@@ -62,7 +64,7 @@
 </script>
 
 <div class="flex h-full flex-col gap-3 p-3">
-  <TopBar {inboxes} {currentInboxId} onselect={select} onmanage={() => (showInboxes = true)} onoptions={() => (showOptions = true)} />
+  <TopBar {inboxes} {currentInboxId} onselect={select} onmanage={() => (showInboxes = true)} onoptions={() => (showOptions = true)} onabout={() => (showAbout = true)} />
   {#if updater.update}<UpdateBanner update={updater.update} />{/if}
   <div class="grid min-h-0 flex-1 grid-cols-[calc(var(--spacing)*90)_1fr] gap-3">
     <MailList inboxId={currentInboxId} selectedId={selectedMailId} refreshKey={listKey} onselect={(id) => (selectedMailId = id)} onchanged={listChanged} />
@@ -83,4 +85,8 @@
 
 {#if showOptions}
   <OptionsDialog onclose={() => (showOptions = false)} />
+{/if}
+
+{#if showAbout}
+  <AboutDialog onclose={() => (showAbout = false)} />
 {/if}

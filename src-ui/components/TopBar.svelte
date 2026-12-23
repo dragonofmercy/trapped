@@ -4,7 +4,7 @@
   import Icon from "./Icon.svelte";
   import Select from "./Select.svelte";
 
-  let { inboxes, currentInboxId, onselect, onmanage, onoptions }: { inboxes: Inbox[]; currentInboxId: number; onselect: (id: number) => void; onmanage: () => void; onoptions: () => void } = $props();
+  let { inboxes, currentInboxId, onselect, onmanage, onoptions, onabout }: { inboxes: Inbox[]; currentInboxId: number; onselect: (id: number) => void; onmanage: () => void; onoptions: () => void; onabout: () => void } = $props();
 
   const options = $derived(inboxes.map((i) => ({ value: i.id, label: i.name, badge: i.count })));
 
@@ -37,4 +37,5 @@
     {/if}
   </div>
   <button type="button" class="btn icon" data-tip="Options" aria-label="Options" onclick={onoptions}><Icon name="gear" /></button>
+  <button type="button" class="btn icon" data-tip="About" aria-label="About" onclick={onabout}><Icon name="info" /></button>
 </div>
