@@ -2,7 +2,7 @@
 
 All notable changes to Trapped are listed here. The format follows [Keep a Changelog](https://keepachangelog.com) and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-23
 
 - Security: a client can no longer fill the memory with endless lines, connections, recipients or mails
 - New mails are refused once the stored mails reach 5 GB, until you delete some; nothing is deleted automatically
