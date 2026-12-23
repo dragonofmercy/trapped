@@ -1,5 +1,5 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -24,9 +24,11 @@ pub async fn serve(listener: TcpListener, tx: UnboundedSender<Received>) {
     }
 }
 
+/// Returns `None` (which ends the session) on EOF or on a line longer than `MAX_SIZE`, so a client cannot fill the memory.
 async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
-    if r.read_until(b'\n', &mut buf).await.ok()? == 0 {
+    let n = r.take(MAX_SIZE as u64 + 1).read_until(b'\n', &mut buf).await.ok()?;
+    if n == 0 || n > MAX_SIZE {
         return None;
     }
     while matches!(buf.last(), Some(b'\n' | b'\r')) {
@@ -306,6 +308,15 @@ mod tests {
         let (m1, m2) = (c.rx.try_recv().unwrap(), c.rx.try_recv().unwrap());
         assert_eq!((m1.inbox.as_str(), m2.inbox.as_str()), ("keep", "keep"));
         assert_eq!((m1.rcpt_to, m2.rcpt_to), (vec!["a@x".to_string()], vec!["b@x".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn endless_line_closes_the_session() {
+        let mut c = Client::new().await;
+        // No newline: the write fails once the server hangs up, which is the point
+        let _ = c.w.write_all(&vec![b'x'; MAX_SIZE + 1]).await;
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), c.reply()).await;
+        assert_eq!(reply.expect("session still open"), "");
     }
 
     #[tokio::test]

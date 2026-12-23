@@ -17,5 +17,6 @@ Trapped is a development tool and should not be exposed to the internet. These b
 - The SMTP server has no TLS and accepts any username and password.
 - When it listens on `0.0.0.0`, any machine that can reach the port can send mail to it. The default is `127.0.0.1`, this machine only.
 - Caught mails are stored unencrypted in `%APPDATA%\com.trapped.desktop\trapped.db`.
+- Remote images in a mail are loaded when you open it, so their server sees your IP address and knows the mail was opened. Scripts in mails are blocked.
 
 A mail that runs scripts in the app, reads or writes files it should not, or crashes Trapped is a vulnerability, so please report it.
