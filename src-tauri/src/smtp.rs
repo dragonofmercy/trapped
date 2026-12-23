@@ -20,8 +20,6 @@ static SESSIONS: Semaphore = Semaphore::const_new(MAX_SESSIONS);
 
 pub struct Received {
     pub inbox: String,
-    #[allow(dead_code)]
-    pub mail_from: String,
     pub rcpt_to: Vec<String>,
     pub raw: Vec<u8>,
     /// Takes the SMTP reply once the mail is stored or refused. The session waits for it, so mails cannot pile up in memory.
@@ -61,7 +59,7 @@ async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R, max: usize) -> Option<
     Some(buf)
 }
 
-/// Extracts the address from `FROM:<x> PARAMS` / `TO:<x>` (text after the keyword).
+/// Extracts the address from `TO:<x> PARAMS` (text after the keyword).
 fn address(arg: &str) -> String {
     let rest = arg.split_once(':').map_or("", |(_, r)| r).trim();
     match (rest.find('<'), rest.find('>')) {
@@ -91,7 +89,6 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
         };
     }
     let mut inbox = String::new();
-    let mut mail_from = String::new();
     let mut rcpt_to: Vec<String> = Vec::new();
     say!("220 Trapped ESMTP\r\n");
     loop {
@@ -145,7 +142,6 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                 if too_big {
                     say!("552 5.3.4 Message size exceeds limit\r\n");
                 } else {
-                    mail_from = address(arg);
                     rcpt_to.clear();
                     say!("250 2.1.0 OK\r\n");
                 }
@@ -181,13 +177,11 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                 }
                 if over {
                     say!("552 5.3.4 Message size exceeds limit\r\n");
-                    mail_from.clear();
                     rcpt_to.clear();
                 } else {
                     let (reply, stored) = oneshot::channel();
                     let _ = tx.send(Received {
                         inbox: inbox.clone(),
-                        mail_from: std::mem::take(&mut mail_from),
                         rcpt_to: std::mem::take(&mut rcpt_to),
                         raw,
                         reply,
@@ -196,7 +190,6 @@ async fn session<R: AsyncBufReadExt + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, 
                 }
             }
             "RSET" => {
-                mail_from.clear();
                 rcpt_to.clear();
                 say!("250 2.0.0 OK\r\n");
             }
@@ -284,7 +277,6 @@ mod tests {
         assert!(c.send_mail("a@x", &["Subject: hi", "", "body"]).await.starts_with("250 2.0.0 OK"));
         let m = c.rx.try_recv().unwrap();
         assert_eq!(m.inbox, "");
-        assert_eq!(m.mail_from, "s@x");
         assert_eq!(m.rcpt_to, vec!["a@x"]);
         assert_eq!(m.raw, b"Subject: hi\r\n\r\nbody\r\n");
         assert!(c.cmd("QUIT").await.starts_with("221"));
