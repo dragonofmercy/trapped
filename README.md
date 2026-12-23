@@ -52,13 +52,13 @@ MAIL_ENCRYPTION=null
 Requires [Rust](https://rustup.rs) and [Node.js](https://nodejs.org).
 
 ```
-npm install
-npm run tauri build -- --config '{\"bundle\":{\"createUpdaterArtifacts\":false}}'
+npm ci
+npm run tauri build -- --no-sign
 ```
 
-The MSI and NSIS installers are written to `src-tauri\target\release\bundle\`. The `--config` option skips signing the update files, which needs the maintainer's private key.
+The MSI and NSIS installers are written to `src-tauri\target\release\bundle\`. The `--no-sign` option skips signing the update files, which needs the maintainer's private key.
 
-For development: `npm install`, then `npm run tauri dev`.
+For development: `npm ci`, then `npm run tauri dev`.
 
 ## AI disclaimer
 
