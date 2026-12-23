@@ -2,6 +2,18 @@
 
 All notable changes to Trapped are listed here. The format follows [Keep a Changelog](https://keepachangelog.com) and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+- Security: a small mail repeating an embedded image thousands of times can no longer crash Trapped
+- Security: the name of an attachment can no longer point the Save window to another folder or a network share
+- Security: more executable file types can only be saved, not opened (`.jse`, `.vbe`, `.msp`, `.iso`, `.py`...)
+- About window with the version and links to GitHub
+- Links in a mail open in your browser even while its images are still loading
+- Detects another program using the port on `127.0.0.1` when listening on `0.0.0.0`
+- Other options can be saved while the port is busy
+- Disk space of deleted mails is given back at the next start, once more than half of the file is empty
+- Large inboxes show 500 mails at a time, and large mail sources only their first MB until you ask for the rest
+
 ## [1.1.0] - 2026-12-23
 
 - Security: a client can no longer fill the memory with endless lines, connections, recipients or mails
